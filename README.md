@@ -4,7 +4,7 @@
 
 ## 使用与隐私
 
-无需账户。语音识别依赖浏览器和麦克风授权，部分浏览器使用在线语音识别服务。文字翻译优先使用浏览器内置模型；不支持时，打开页面会自动下载当前方向的 [中文→英文](https://huggingface.co/Xenova/opus-mt-zh-en) 或 [英文→中文](https://huggingface.co/Xenova/opus-mt-en-zh) 语言包，在浏览器本机运行。本站不接收或存储语音和字幕。首次下载建议用 Wi-Fi。
+无需账户。语音识别依赖浏览器和麦克风授权，部分浏览器使用在线语音识别服务。文字翻译优先使用浏览器内置模型；不支持时，打开页面会自动下载当前方向的 [中文→英文](https://huggingface.co/Xenova/opus-mt-zh-en) 或 [英文→中文](https://huggingface.co/Xenova/opus-mt-en-zh) 语言包，优先从 [HF-Mirror](https://beta.hf-mirror.com/) 获取，失败后回退原站。下载期间进度可见，只能取消；下载完成后在浏览器本机运行。本站不接收或存储语音和字幕。首次下载建议用 Wi-Fi。
 
 ## 本地运行
 

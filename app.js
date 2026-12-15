@@ -11,15 +11,30 @@ let radioSession=null, radioPrepared=false, readyJob=0, autoPreparing=false, aut
 let source='zh',target='en',rows=[],epoch=0,currentJob=0,phase='idle',wanted=false,recognizer=null,restartTimer,demoTimer,demoStep=0,awakeAt=0,interim='',model=null,modelPair='',voice=null,voiceTimer,afterVoice=null,noSpeech=0,flushing=0,preparing=null,writer=Promise.resolve();
 const fmt=t=>String(t).padStart(2,'0');
 const report=(message,kind='')=>{$('status').textContent=message;$('state').className='state '+kind;};
+function packProgress(message,ratio){
+ $('packProgress').hidden=false;$('progressLabel').textContent=message;
+ if(typeof ratio==='number')$('progress').value=ratio;else $('progress').removeAttribute('value');
+}
+function hideProgress(){$('packProgress').hidden=true;}
+function cancelPreparation(){
+ if(phase!=='loading')return;
+ currentJob++;automaticProbe++;preparing?.abort();autoPreparing=false;
+ phase='idle';hideProgress();report('已取消准备');hint('已停止下载。需要时可手动重试。');label();
+}
 const hint=(message='')=>{$('notice').textContent=message;$('notice').hidden=!message;};
 function label(){
+ if(phase==='loading'&&$('packProgress').hidden)packProgress('正在准备翻译包…');
+ if(phase!=='loading')hideProgress();
  $('startLabel').textContent=phase==='loading'?'取消准备':wanted?'停止听译':'开始听译';
  $('micIcon').textContent=wanted?'■':'●';$('swap').disabled=wanted||Boolean(radioSession)||phase==='loading'||phase==='demo'||flushing>0||Boolean(recognizer);
  $('demo').textContent=phase==='demo'?'停止示例':'体验示例';$('demo').disabled=wanted||Boolean(radioSession)||phase==='loading';
  $('translate').disabled=wanted||Boolean(radioSession)||phase==='loading'||phase==='demo';
  $('speechRate').disabled=$('autoSpeak').disabled=!('speechSynthesis' in window);
  $('start').classList.toggle('desktop-live',wanted);
- $('start').disabled=phase==='loading'&&readyJob===currentJob||Boolean(radioSession);
+ $('start').disabled=phase==='loading'||Boolean(radioSession);
+ $('input').disabled=phase==='loading';
+ for(const b of document.querySelectorAll('.listen-row'))b.disabled=phase==='loading';
+ updateCounts();
  updateRadio();
 }
 function timeLine(now=Date.now()){const sec=awakeAt?Math.max(0,Math.floor((now-awakeAt)/1000)):0;return fmt(Math.floor(sec/60))+':'+fmt(sec%60);}
@@ -32,8 +47,9 @@ function languageLabels(){
 function updateCounts(){
  $('count').textContent=rows.length+' 段记录';
  $('empty').hidden=Boolean(rows.length||interim);
- $('clear').disabled=!rows.length;
- $('copy').disabled=!rows.length;$('save').disabled=!rows.length;
+ const blocked=phase==='loading'||!rows.length;
+ $('clear').disabled=blocked;
+ $('copy').disabled=blocked;$('save').disabled=blocked;
 }
 function showInterim(s=''){
  interim=s.trim();$('interim').textContent=interim;$('partial').hidden=!interim;updateCounts();
@@ -53,7 +69,7 @@ function finishRow(item,result){
  if(item.epoch!==epoch||!result)return;
  item.translation=result;item.dest.className='';item.dest.textContent=result;
  if('speechSynthesis' in window){
-  const play=document.createElement('button');play.className='listen-row';play.textContent='听译文';play.type='button';play.onclick=()=>speak(item);item.right.append(play);
+  const play=document.createElement('button');play.className='listen-row';play.disabled=phase==='loading';play.textContent='听译文';play.type='button';play.onclick=()=>speak(item);item.right.append(play);
   if($('autoSpeak').checked)speak(item);
  }
 }
@@ -95,17 +111,17 @@ async function prepare(job){
    if(job!==currentJob){created.destroy();throw new DOMException('Cancelled','AbortError')}
    model?.destroy?.();model=created;modelPair=key;return model;
   }
-  if(ready!=='available'){report('首次准备翻译语言包');hint('首次需要下载语言包，请保持页面打开。麦克风还未打开。')}
+  if(ready!=='available'){report('首次准备翻译语言包');packProgress('正在准备 Chrome 语言包…');hint('首次需要下载语言包，请保持页面打开。麦克风还未打开。')}
   const timer=setTimeout(()=>abort.abort(),90000);
   let created;
   try{
    created=await window.Translator.create({...options,signal:abort.signal,monitor(m){
-    m.addEventListener('downloadprogress',e=>{if(!active||job!==currentJob)return;const n=Math.max(0,Math.min(1,e.loaded));$('progress').hidden=false;$('progress').value=n;report(n>=1?'正在启动翻译模型':'下载语言包 '+Math.round(n*100)+'%')});
+    m.addEventListener('downloadprogress',e=>{if(!active||job!==currentJob)return;const n=Math.max(0,Math.min(1,e.loaded));packProgress(n>=1?'下载完成，正在初始化…':'Chrome 语言包 '+Math.round(n*100)+'%',n);});
    }});
   }finally{clearTimeout(timer)}
   if(job!==currentJob){created.destroy?.();throw new DOMException('Cancelled','AbortError')}
   model?.destroy?.();model=created;modelPair=key;return model;
- }finally{active=false;if(preparing===abort)preparing=null;flushing--;if(job===currentJob)$('progress').hidden=true;label()}
+ }finally{active=false;if(preparing===abort)preparing=null;flushing--;label()}
 }
 function addSpeech(text){
  if(!text||!model)return Promise.resolve();const item=makeRow(text,'mic'),localModel=model;
@@ -146,7 +162,7 @@ function beginRecognition(){
  try{r.start()}catch{recognizer=null;doneMic('无法打开语音识别','bad');hint('浏览器未能启动识别，请刷新后重试。')}
 }
 async function begin(){
- if(phase==='loading'){currentJob++;preparing?.abort();phase='idle';$('progress').hidden=true;report('准备已取消');hint();label();return;}
+ if(phase==='loading'){cancelPreparation();return;}
  if(wanted){doneMic();return}
  if(radioSession)return;
  if(phase==='demo')stopDemo();
@@ -184,20 +200,34 @@ async function fromText(e){
  finally{if(job===currentJob){phase='idle';label()}}
 }
 function textOutput(){return rows.map(r=>r.time+(r.kind==='demo'?' [示例]':'')+'  '+r.from.toUpperCase()+' → '+r.to.toUpperCase()+'\n'+r.text+'\n'+(r.translation||'[暂无译文]')).join('\n\n');}
-function loadMobileModel(job, signal){
- report('首次准备手机翻译包');
- hint((autoPreparing?'正在自动下载当前方向的翻译包。':'正在下载当前方向的翻译包。')+' 每个方向约 120 MB，建议用 Wi‑Fi。可取消下载；麦克风未打开。');
+async function loadMobileModel(job, signal){
+  report('正在准备手机翻译包');
+  hint((autoPreparing?'正在自动下载当前方向的翻译包。':'正在下载当前方向的翻译包。')+' 约 120 MB／方向，建议用 Wi‑Fi。麦克风未打开。');
+  try{return await loadWorkerModel(job,signal,true);}
+  catch(e){
+    if(signal.aborted||job!==currentJob)throw new DOMException('Cancelled','AbortError');
+    if(navigator.onLine===false)throw e;
+    report('镜像未完成，改用原站');
+    return await loadWorkerModel(job,signal,false);
+  }
+}
+function loadWorkerModel(job,signal,mirror){
+ const name=mirror?'HF-Mirror':'Hugging Face';
+ packProgress('正在连接 '+name+'…');
  let worker;
- try{worker=new Worker('translate-worker.mjs?v=radio-1',{type:'module'});}catch(err){return Promise.reject(err)}
+ try{worker=new Worker('translate-worker.mjs?v=mirror-1',{type:'module'});}catch(err){return Promise.reject(err)}
  return new Promise((resolve,reject)=>{
-  let ready=false,closed=false,seq=0;const pending=new Map();
+  let ready=false,closed=false,seq=0,timer;const pending=new Map();
   const error=e=>{if(closed)return;closed=true;clearTimeout(timer);worker.terminate();signal.removeEventListener('abort',abort);for(const q of pending.values())q.reject(e);pending.clear();if(!ready)reject(e);};
   const abort=()=>error(new DOMException('Cancelled','AbortError'));
-  const timer=setTimeout(()=>error(new Error('Model download timed out')),210000);
-  signal.addEventListener('abort',abort,{once:true});if(signal.aborted){abort();return;}
+  const arm=()=>{clearTimeout(timer);timer=setTimeout(()=>error(new Error('Model download stalled')),75000);};
+  arm();signal.addEventListener('abort',abort,{once:true});if(signal.aborted){abort();return;}
   worker.onerror=()=>error(new Error('Mobile model could not load'));
   worker.onmessage=({data:m})=>{
-   if(m.type==='progress'&&!ready&&job===currentJob)report('下载手机翻译包 · '+Math.round(m.loaded/1e6)+' MB');
+   if(m.type==='progress'&&!ready&&job===currentJob){
+    arm();const n=Math.min(1,m.loaded/m.total),mb=(m.loaded/1e6).toFixed(1),total=(m.total/1e6).toFixed(1);
+    packProgress(n>=1?name+' 下载完成，正在初始化…':name+' · '+Math.floor(n*100)+'% · '+mb+' / '+total+' MB',n);
+   }
    if(m.type==='error'&&m.id==null){error(new Error(m.message));return}
    if(m.type==='ready'&&!ready){
     ready=true;clearTimeout(timer);signal.removeEventListener('abort',abort);
@@ -208,7 +238,7 @@ function loadMobileModel(job, signal){
    }
    if(m.id!=null&&pending.has(m.id)){const q=pending.get(m.id);pending.delete(m.id);if(m.type==='translated')q.resolve(m.text);else if(m.type==='error')q.reject(new Error(m.message));}
   };
-  worker.postMessage({type:'load',source});
+  worker.postMessage({type:'load',source,mirror});
  });
 }
 
@@ -216,9 +246,9 @@ function radioReady(){return Boolean(radioPrepared&&model&&modelPair===source+'/
 function updateRadio(){
  const talk=$('talk'),sess=radioSession,ready=radioReady();
  talk.classList.toggle('recording',Boolean(sess?.held));
- $('talkLabel').textContent=sess?.held?'松手翻译':sess?'正在翻译…':phase==='loading'?'取消准备':ready?'按住说话':'准备对讲';
+ $('talkLabel').textContent=sess?.held?'松手翻译':sess?'正在翻译…':phase==='loading'?'正在准备…':ready?'按住说话':'准备对讲';
  $('radioHint').textContent=!SR?'此浏览器不支持麦克风识别，可以用文字试译。':sess?.held?(sess.started?'正在听，一次说一小句。':'麦克风启动后再开口。'):sess?'已松手，正在处理。':ready?'按住说一句，松手后显示译文。':'首次先准备，随后按住说话。';
- talk.disabled=(!SR&&!(phase==='loading'&&readyJob===currentJob))||wanted||phase==='demo'||Boolean(sess&&!sess.held);
+ talk.disabled=!SR||phase==='loading'||wanted||phase==='demo'||Boolean(sess&&!sess.held);
  $('tapTalk').hidden=!ready;$('tapTalk').disabled=talk.disabled||Boolean(sess&&sess.held&&!sess.tap);
  $('tapTalk').textContent=sess?.tap&&sess.held?'结束并翻译':'点按说话';
 }
@@ -226,7 +256,7 @@ async function readyRadio(automatic=false){
  if(wanted||phase==='demo'||(!SR&&!automatic&&phase!=='loading'))return;
  if(phase==='loading'){
   if(readyJob!==currentJob)return;
-  currentJob++;automaticProbe++;preparing?.abort();autoPreparing=false;phase='idle';$('progress').hidden=true;report('已取消准备');hint('需要时可手动重试，不会自动重新下载。');label();return;
+  cancelPreparation();return;
  }
  if(radioReady()||radioSession)return;
  const job=++currentJob;readyJob=job;autoPreparing=automatic;phase='loading';hint();report(automatic?'正在自动准备翻译包':'正在准备对讲');label();
@@ -306,7 +336,7 @@ talk.addEventListener('keydown',e=>{if(!radioReady()||![' ','Enter'].includes(e.
 talk.addEventListener('keyup',e=>{if(keyHeld&&[' ','Enter'].includes(e.key)){e.preventDefault();keyHeld=false;endRadio(false);}});
 talk.addEventListener('click',e=>{if(!radioReady())readyRadio();else if(e.detail===0&&!radioSession&&!keyHeld&&phase==='idle')startRadio(true);});
 $('tapTalk').onclick=()=>{if(radioSession?.held)endRadio(false);else startRadio(true);};
-$('start').onclick=begin;$('demo').onclick=demo;$('textForm').onsubmit=fromText;
+$('cancelPack').onclick=cancelPreparation;$('start').onclick=begin;$('demo').onclick=demo;$('textForm').onsubmit=fromText;
 $('swap').onclick=()=>{if($('swap').disabled)return;[source,target]=[target,source];languageLabels();hint();report('已切换翻译方向');label();void maybeAutoPrepare()};
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(textOutput());report('已复制双语字幕',wanted?'live':'');}catch{hint('浏览器不允许写入剪贴板，请使用「下载 TXT」。')}};
 $('save').onclick=()=>{const u=URL.createObjectURL(new Blob(['\ufeff'+textOutput()],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');a.href=u;a.download='声桥-双语字幕.txt';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};

@@ -7,10 +7,20 @@ self.onmessage=async({data:m})=>{
  try{
   if(m.type==='load'){
    const model=m.source==='zh'?'Xenova/opus-mt-zh-en':'Xenova/opus-mt-en-zh';
+   env.remoteHost=m.mirror?'https://beta.hf-mirror.com/':'https://huggingface.co/';
    const totals=new Map();
+   const weightBytes=113112546; // Quantized encoder + merged decoder.
+   function emitProgress(){
+    let loaded=0;for(const n of totals.values())loaded+=n;
+    self.postMessage({type:'progress',loaded,total:weightBytes});
+   }
    engine=await pipeline('translation',model,{device:'wasm',dtype:'q8',progress_callback(p){
-    if(p.status==='progress'&&p.file&&p.total){totals.set(p.file,{loaded:p.loaded,total:p.total});let loaded=0;for(const f of totals.values())loaded+=f.loaded;
-    self.postMessage({type:'progress',loaded});}
+    if(!p.file?.endsWith('.onnx'))return;
+    if(p.status==='progress'&&Number.isFinite(p.loaded)){totals.set(p.file,p.loaded);emitProgress();}
+    if(p.status==='done'){
+     const size=p.file.includes('encoder_model')?52899742:p.file.includes('decoder_model_merged')?60212804:0;
+     if(size){totals.set(p.file,Math.max(totals.get(p.file)||0,size));emitProgress();}
+    }
    }});
    self.postMessage({type:'ready'});
   }
