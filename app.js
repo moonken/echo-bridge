@@ -92,6 +92,7 @@ function speak(item){
  else launch();
 }
 function modelMessage(error){
+ if(error?.message==='mirror-download-failed')return '中国区镜像下载失败，未切换到原站。请检查网络后重试，也可以先看示例。';
  if(error?.name==='NotSupportedError'||!window.Translator)return '这台设备暂不支持内置翻译。请在新版桌面 Chrome 外部标签页打开；仍可点「体验示例」。';
  if(error?.name==='NotAllowedError')return '浏览器没有允许准备语言包。请在独立的 Chrome 标签页里再点一次，检查浏览器设置。';
  return '语言包准备失败。请检查网络和可用空间后重试，也可先看示例。';
@@ -203,19 +204,17 @@ function textOutput(){return rows.map(r=>r.time+(r.kind==='demo'?' [示例]':'')
 async function loadMobileModel(job, signal){
   report('正在准备手机翻译包');
   hint((autoPreparing?'正在自动下载当前方向的翻译包。':'正在下载当前方向的翻译包。')+' 约 120 MB／方向，建议用 Wi‑Fi。麦克风未打开。');
-  try{return await loadWorkerModel(job,signal,true);}
+  try{return await loadWorkerModel(job,signal);}
   catch(e){
     if(signal.aborted||job!==currentJob)throw new DOMException('Cancelled','AbortError');
-    if(navigator.onLine===false)throw e;
-    report('镜像未完成，改用原站');
-    return await loadWorkerModel(job,signal,false);
+    throw new Error('mirror-download-failed',{cause:e});
   }
 }
-function loadWorkerModel(job,signal,mirror){
- const name=mirror?'HF-Mirror':'Hugging Face';
+function loadWorkerModel(job,signal){
+ const name='中国区镜像';
  packProgress('正在连接 '+name+'…');
  let worker;
- try{worker=new Worker('translate-worker.mjs?v=mirror-1',{type:'module'});}catch(err){return Promise.reject(err)}
+ try{worker=new Worker('translate-worker.mjs?v=mirror-only-1',{type:'module'});}catch(err){return Promise.reject(err)}
  return new Promise((resolve,reject)=>{
   let ready=false,closed=false,seq=0,timer;const pending=new Map();
   const error=e=>{if(closed)return;closed=true;clearTimeout(timer);worker.terminate();signal.removeEventListener('abort',abort);for(const q of pending.values())q.reject(e);pending.clear();if(!ready)reject(e);};
@@ -238,7 +237,7 @@ function loadWorkerModel(job,signal,mirror){
    }
    if(m.id!=null&&pending.has(m.id)){const q=pending.get(m.id);pending.delete(m.id);if(m.type==='translated')q.resolve(m.text);else if(m.type==='error')q.reject(new Error(m.message));}
   };
-  worker.postMessage({type:'load',source,mirror});
+  worker.postMessage({type:'load',source});
  });
 }
 
