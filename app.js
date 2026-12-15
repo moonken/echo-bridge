@@ -7,7 +7,7 @@ const examples=[
  ['我们先花两分钟做个自我介绍。','Let’s take two minutes to introduce ourselves.'],
  ['如果有什么问题，请随时举手。','If you have any questions, feel free to raise your hand.']
 ];
-let radioSession=null, radioPrepared=false, readyJob=0;
+let radioSession=null, radioPrepared=false, readyJob=0, autoPreparing=false, automaticProbe=0;
 let source='zh',target='en',rows=[],epoch=0,currentJob=0,phase='idle',wanted=false,recognizer=null,restartTimer,demoTimer,demoStep=0,awakeAt=0,interim='',model=null,modelPair='',voice=null,voiceTimer,afterVoice=null,noSpeech=0,flushing=0,preparing=null,writer=Promise.resolve();
 const fmt=t=>String(t).padStart(2,'0');
 const report=(message,kind='')=>{$('status').textContent=message;$('state').className='state '+kind;};
@@ -186,7 +186,7 @@ async function fromText(e){
 function textOutput(){return rows.map(r=>r.time+(r.kind==='demo'?' [示例]':'')+'  '+r.from.toUpperCase()+' → '+r.to.toUpperCase()+'\n'+r.text+'\n'+(r.translation||'[暂无译文]')).join('\n\n');}
 function loadMobileModel(job, signal){
  report('首次准备手机翻译包');
- hint('这个浏览器不能使用内置翻译。安装本机翻译包约 120 MB／方向，建议用 Wi‑Fi；现在没有开麦。');
+ hint((autoPreparing?'正在自动下载当前方向的翻译包。':'正在下载当前方向的翻译包。')+' 每个方向约 120 MB，建议用 Wi‑Fi。可取消下载；麦克风未打开。');
  let worker;
  try{worker=new Worker('translate-worker.mjs?v=radio-1',{type:'module'});}catch(err){return Promise.reject(err)}
  return new Promise((resolve,reject)=>{
@@ -218,21 +218,30 @@ function updateRadio(){
  talk.classList.toggle('recording',Boolean(sess?.held));
  $('talkLabel').textContent=sess?.held?'松手翻译':sess?'正在翻译…':phase==='loading'?'取消准备':ready?'按住说话':'准备对讲';
  $('radioHint').textContent=!SR?'此浏览器不支持麦克风识别，可以用文字试译。':sess?.held?(sess.started?'正在听，一次说一小句。':'麦克风启动后再开口。'):sess?'已松手，正在处理。':ready?'按住说一句，松手后显示译文。':'首次先准备，随后按住说话。';
- talk.disabled=!SR||wanted||phase==='demo'||Boolean(sess&&!sess.held);
+ talk.disabled=(!SR&&!(phase==='loading'&&readyJob===currentJob))||wanted||phase==='demo'||Boolean(sess&&!sess.held);
  $('tapTalk').hidden=!ready;$('tapTalk').disabled=talk.disabled||Boolean(sess&&sess.held&&!sess.tap);
  $('tapTalk').textContent=sess?.tap&&sess.held?'结束并翻译':'点按说话';
 }
-async function readyRadio(){
- if(!SR||wanted||phase==='demo')return;
+async function readyRadio(automatic=false){
+ if(wanted||phase==='demo'||(!SR&&!automatic&&phase!=='loading'))return;
  if(phase==='loading'){
   if(readyJob!==currentJob)return;
-  currentJob++;preparing?.abort();phase='idle';$('progress').hidden=true;report('已取消准备');hint();label();return;
+  currentJob++;automaticProbe++;preparing?.abort();autoPreparing=false;phase='idle';$('progress').hidden=true;report('已取消准备');hint('需要时可手动重试，不会自动重新下载。');label();return;
  }
  if(radioReady()||radioSession)return;
- const job=++currentJob;readyJob=job;phase='loading';hint();report('正在准备对讲');label();
- try{await prepare(job);if(job!==currentJob)return;radioPrepared=true;hint();report('对讲已就绪');}
+ const job=++currentJob;readyJob=job;autoPreparing=automatic;phase='loading';hint();report(automatic?'正在自动准备翻译包':'正在准备对讲');label();
+ try{await prepare(job);if(job!==currentJob)return;radioPrepared=true;hint();report(SR?'对讲已就绪':'翻译包已就绪，可输入文字');}
  catch(e){if(job!==currentJob)return;hint(modelMessage(e));report('准备失败','bad');}
- finally{if(job===currentJob){phase='idle';label();}}
+ finally{if(job===currentJob){autoPreparing=false;phase='idle';label();}}
+}
+async function maybeAutoPrepare(){
+ if(!window.Worker||!window.WebAssembly||phase!=='idle'||radioReady())return;
+ const probe=++automaticProbe, from=source, to=target;
+ let needsPack=!window.Translator;
+ if(!needsPack){try{needsPack=await window.Translator.availability({sourceLanguage:from,targetLanguage:to})==='unavailable'}catch{return}}
+ if(!needsPack||probe!==automaticProbe||source!==from||target!==to||phase!=='idle'||radioReady())return;
+ if(navigator.onLine===false){hint('目前离线，联网后会自动准备当前方向的翻译包。');window.addEventListener('online',()=>{if(probe===automaticProbe)void maybeAutoPrepare();},{once:true});return;}
+ void readyRadio(true);
 }
 function startRadio(tap=false){
  if(!radioReady()||!SR||radioSession||phase!=='idle'||wanted||recognizer)return false;
@@ -298,7 +307,7 @@ talk.addEventListener('keyup',e=>{if(keyHeld&&[' ','Enter'].includes(e.key)){e.p
 talk.addEventListener('click',e=>{if(!radioReady())readyRadio();else if(e.detail===0&&!radioSession&&!keyHeld&&phase==='idle')startRadio(true);});
 $('tapTalk').onclick=()=>{if(radioSession?.held)endRadio(false);else startRadio(true);};
 $('start').onclick=begin;$('demo').onclick=demo;$('textForm').onsubmit=fromText;
-$('swap').onclick=()=>{if($('swap').disabled)return;[source,target]=[target,source];languageLabels();hint();report('已切换翻译方向');label()};
+$('swap').onclick=()=>{if($('swap').disabled)return;[source,target]=[target,source];languageLabels();hint();report('已切换翻译方向');label();void maybeAutoPrepare()};
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(textOutput());report('已复制双语字幕',wanted?'live':'');}catch{hint('浏览器不允许写入剪贴板，请使用「下载 TXT」。')}};
 $('save').onclick=()=>{const u=URL.createObjectURL(new Blob(['\ufeff'+textOutput()],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');a.href=u;a.download='声桥-双语字幕.txt';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};
 $('clear').onclick=()=>{epoch++;rows=[];$('rows').replaceChildren();updateCounts();if(phase!=='loading')report(wanted?'正在聆听':'字幕已清空',wanted?'live':'')};
@@ -306,4 +315,4 @@ window.addEventListener('pagehide',()=>{wanted=false;preparing?.abort();endRadio
 document.addEventListener('visibilitychange',()=>{if(document.hidden)endRadio(true)});
 window.addEventListener('blur',()=>{if(radioSession?.held&&radioSession.started&&!radioSession.tap)endRadio(true)});
 languageLabels();label();
-if(!window.Translator)hint('此浏览器首次需下载手机翻译包，每个方向约 120 MB，建议用 Wi‑Fi；也可以直接看示例。');
+void maybeAutoPrepare();
